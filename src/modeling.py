@@ -73,7 +73,8 @@ def make_models() -> dict[str, object]:
         ("impute", SimpleImputer(strategy="median")),
         ("variance", VarianceThreshold()),
         ("scale", StandardScaler()),
-        ("model", LogisticRegression(l1_ratio=1.0, solver="liblinear", class_weight="balanced", max_iter=5000)),
+        ("model", LogisticRegression(l1_ratio=1.0, solver="liblinear", class_weight="balanced",
+                                     max_iter=5000, random_state=RANDOM_STATE)),
     ])
     lasso = GridSearchCV(lasso, {"model__C": [0.01, 0.03, 0.1, 0.3, 1.0]}, scoring="roc_auc",
                          cv=StratifiedKFold(3, shuffle=True, random_state=RANDOM_STATE))
