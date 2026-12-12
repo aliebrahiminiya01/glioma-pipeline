@@ -83,23 +83,34 @@ python3.11 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Prepare the raw BraTS 2020 data using the sibling radiomics project's instructions.
-The prepared directory must contain `name_mapping.csv`, `survival_info.csv` and one
-directory per patient with the four MRI modalities and expert segmentation. The
-notebook also needs the expert-mask feature table from that project.
+If you have not cloned the radiomics project, clone it next to this repository:
 
 ```bash
-BRATS_DIR=../Glioma_Grade_Radiomics/data/brats2020
+git clone https://github.com/aliebrahiminiya01/glioma-grade-radiomics.git ../glioma-grade-radiomics
+```
+
+Follow the [radiomics setup instructions](https://github.com/aliebrahiminiya01/glioma-grade-radiomics#how-to-run)
+to prepare `data/brats2020` and generate `data/features.csv`. The BraTS directory
+must contain `name_mapping.csv`, `survival_info.csv` and one directory per patient
+with the four MRI modalities and expert segmentation.
+
+Return to the pipeline repository root and run:
+
+```bash
+RADIOMICS_DIR="$PWD/../glioma-grade-radiomics"
+BRATS_DIR="$RADIOMICS_DIR/data/brats2020"
+export GLIOMA_EXPERT_FEATURES="$RADIOMICS_DIR/data/features.csv"
+
 .venv/bin/python src/prepare_slices.py --brats-dir "$BRATS_DIR" --out-dir data/nested/slices
 .venv/bin/python src/run_nested.py --brats-dir "$BRATS_DIR"
 .venv/bin/jupyter notebook notebooks/02_grade_and_survival.ipynb
 ```
 
+If you cloned the radiomics repository elsewhere, set `RADIOMICS_DIR` to its absolute path.
 Use the same arguments to resume a run. Completed checkpoints, masks and feature tables
 are reused within that run. Use a new `--run-dir` when changing the dataset or training
-configuration. Set `GLIOMA_RUN_DIR` and `GLIOMA_EXPERT_FEATURES` to absolute paths if
-using a custom run directory or expert feature table. Raw data and run artifacts
-are local and excluded from Git.
+configuration and export that absolute path as `GLIOMA_RUN_DIR` before starting Jupyter.
+Raw data and run artifacts are local and excluded from Git.
 
 The standalone `01_segmentation.ipynb` reads the original one-mask-per-patient layout.
 Use the nested run artifacts for grading and survival.
