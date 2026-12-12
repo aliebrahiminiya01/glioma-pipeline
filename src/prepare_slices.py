@@ -39,15 +39,24 @@ def normalize(volume):
     return out
 
 
+def load_image(case_dir: Path):
+    case = case_dir.name
+    reference = nib.load(str(case_dir / f"{case}_{MODALITIES[0]}.nii.gz"))
+    volumes = [reference.get_fdata(dtype=np.float32)]
+    for modality in MODALITIES[1:]:
+        image = nib.load(str(case_dir / f"{case}_{modality}.nii.gz"))
+        volumes.append(image.get_fdata(dtype=np.float32))
+    return normalize(np.stack(volumes, axis=-1)), reference
+
+
 def load_case(case_dir: Path):
     case = case_dir.name
-    image = np.stack([nib.load(str(case_dir / f"{case}_{m}.nii.gz")).get_fdata(dtype=np.float32)
-                      for m in MODALITIES], axis=-1)  # (240, 240, 155, 4)
+    image, _ = load_image(case_dir)
     seg = np.asarray(nib.load(str(case_dir / f"{case}_seg.nii.gz")).dataobj).astype(np.uint8)
     label = np.zeros_like(seg)
     for brats, unet in BRATS_TO_UNET.items():
         label[seg == brats] = unet
-    return normalize(image), label
+    return image, label
 
 
 def select_slices(label, brain, n_empty, rng):

@@ -72,7 +72,7 @@ def make_extractor(feature_classes: dict) -> featureextractor.RadiomicsFeatureEx
     return extractor
 
 
-def extract_case(case_dir: Path, mask_dir: Path | None = None) -> dict:
+def extract_case(case_dir: Path, mask_dir: Path | None = None, *, shape_only: bool = False) -> dict:
     logging.getLogger("radiomics").setLevel(logging.ERROR)
     case = case_dir.name
     seg_path = (mask_dir or case_dir) / f"{case}_seg.nii.gz"
@@ -81,7 +81,6 @@ def extract_case(case_dir: Path, mask_dir: Path | None = None) -> dict:
     row: dict = {"case": case}
 
     shape_extractor = make_extractor({"shape": []})
-    texture_extractor = make_extractor({"firstorder": [], "glcm": [], "glrlm": [], "glszm": []})
 
     masks = {}
     for region, labels in REGIONS.items():
@@ -92,6 +91,10 @@ def extract_case(case_dir: Path, mask_dir: Path | None = None) -> dict:
             for name, value in shape_extractor.execute(seg_image, mask).items():
                 row[f"{region}_{name.replace('original_', '')}"] = float(value)
 
+    if shape_only:
+        return row
+
+    texture_extractor = make_extractor({"firstorder": [], "glcm": [], "glrlm": [], "glszm": []})
     for sequence in SEQUENCES:
         image = zscore_in_brain(sitk.ReadImage(str(case_dir / f"{case}_{sequence}.nii.gz")))
         for region in TEXTURE_REGIONS:

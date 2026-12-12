@@ -2,99 +2,110 @@
 
 Do automatic tumor masks work as well as expert masks for radiomics?
 
-A U-Net draws the tumor mask, radiomics features are computed from that mask, and the features go into a
-grade model (LGG vs HGG) and a survival model. Everything is compared with the same pipeline run on the expert
-masks. Data: BraTS 2020, 369 patients (293 HGG, 76 LGG), survival for 236 HGG patients.
+A 2D U-Net segments the tumor, PyRadiomics extracts shape features, and downstream models
+predict glioma grade (LGG vs HGG) and overall survival. BraTS 2020 contains 369 patients
+(293 HGG, 76 LGG), with survival data for a subset of HGG patients.
 
-This connects two earlier projects:
-[brain tumor segmentation](https://github.com/aliebrahiminiya01/brain-tumor-segmentation-unet) and
-[glioma grade radiomics](https://github.com/aliebrahiminiya01/glioma-grade-radiomics).
+This connects the [brain tumor segmentation](https://github.com/aliebrahiminiya01/brain-tumor-segmentation-unet)
+and [glioma grade radiomics](https://github.com/aliebrahiminiya01/glioma-grade-radiomics) projects.
 
 ## Results
 
-| | expert masks | U-Net masks |
-|---|---|---|
-| Whole-tumor Dice vs expert (median) | — | 0.91 |
-| Grade AUC, model trained on the same mask type | 0.95 (0.92–0.98) | 0.92 (0.87–0.96) |
-| Grade AUC, model trained on expert masks | 0.95 | **0.85** (0.79–0.90) |
-| Survival C-index, age + resection + tumor shape | 0.63 (0.59–0.67) | 0.61 (0.57–0.65) |
-| Survival C-index, age + resection only | 0.62 | 0.62 |
+### Grade prediction
 
-95% bootstrap intervals in brackets.
+ROC AUC from pooled outer-fold predictions on 369 patients.
 
-- **The U-Net segments the whole tumor well** (median Dice 0.92 for HGG, 0.90 for LGG). But it marks a small
-  enhancing region in **26 of the 27 LGG that don't enhance at all**. The models were trained on ~80% HGG.
-- **For grade, U-Net masks are almost as good**, as long as the grade model is also trained on U-Net masks.
-  A model trained on expert masks and applied to U-Net masks drops to AUC 0.85. It relies on "no enhancement →
-  LGG", which is exactly what the U-Net gets wrong.
-- **For survival the mask type barely matters**, because tumor shape adds little to age: 0.62 → 0.63, well
-  within noise for 236 patients.
-- **Maximum-diameter features do not transfer** (Spearman ρ ≈ 0 between expert and U-Net masks). The U-Net masks
-  have a median of 22 separate pieces (expert masks: 8), and one tiny stray piece is enough to inflate the
-  diameter.
+| Training masks | Test masks | ROC AUC (95% CI) |
+| --- | --- | --- |
+| Expert | Expert | 0.951 (0.915–0.982) |
+| U-Net | U-Net | 0.886 (0.827–0.938) |
+| Expert | U-Net | 0.846 (0.787–0.900) |
 
-![Segmentation examples](results/figures/segmentation_examples.png)
+For the same automatic test masks, training on automatic masks yielded higher AUC
+than training on expert masks in this cohort.
 
-![Grade ROC](results/figures/grade_roc.png)
+![ROC curves for the three grade prediction comparisons](results/figures/grade_roc.png)
 
-## Method
+### Survival prediction
 
-1. **Folds.** The 369 patients are split into 3 folds, stratified by grade and by whether survival is known.
-   The same folds are used everywhere, so a patient in a test fold was never seen by the U-Net or by the
-   grade/survival model.
-2. **Segmentation** (`src/prepare_slices.py`, `src/train.py`, `src/predict.py`). The 2D U-Net from the
-   segmentation project (MONAI, 6.5 M parameters) is trained 3 times for 10 epochs, each time on two folds.
-   Each patient's mask is then predicted by the model that held them out (about 90 minutes of training on a
-   MacBook Air).
-3. **Radiomics** (`src/extract_features.py`). The same PyRadiomics features as in the radiomics project, from
-   expert and from U-Net masks.
-4. **Grade.** LASSO logistic regression on the 48 shape features (the selected model of the radiomics project).
-5. **Survival.** Cox model with a small ridge penalty: age and extent of resection, plus volume or shape
-   features. Evaluated with the C-index.
+Cox models evaluated on 236 patients with survival data. Each imaging model adds
+volume or shape features to the age and extent-of-resection baseline.
 
-## Limitations
+| Predictors added to the clinical baseline | Mask source | C-index (95% CI) |
+| --- | --- | --- |
+| Clinical baseline | — | 0.619 (0.579–0.660) |
+| Volumes | Expert | 0.628 (0.588–0.668) |
+| Volumes | U-Net | 0.611 (0.569–0.652) |
+| Shape | Expert | 0.634 (0.593–0.673) |
+| Shape | U-Net | 0.629 (0.583–0.670) |
 
-- 2D U-Net, 10 epochs per fold; a 3D model would likely segment better.
-- Only shape features: texture features carry a strong scanner fingerprint in BraTS (see the radiomics project).
-- Survival is only available for HGG, and for 236 patients; the differences between survival models are not
-  significant.
-- BraTS 2020 grade is strongly confounded with the data source (see the radiomics project).
+The survival intervals overlap substantially. Both tables use patient-level
+bootstrap intervals with the fitted models held fixed. See the [grade results](results/grade_auc.csv)
+and [survival results](results/survival_c_index.csv) for the numerical outputs.
 
-## Next steps
+## Evaluation
 
-- Keep only the largest connected region of each U-Net mask.
-- Train the U-Net with more weight on LGG to reduce false enhancement.
+Each outer fold is held out from every segmentation fit and checkpoint selection used
+for that split. The downstream model sees the following automatic masks:
 
-## How to run
+| Patients | Folds excluded when fitting their segmenter |
+| --- | --- |
+| Outer test fold | The outer test fold |
+| A downstream training fold | The outer test fold and the training patients' own fold |
+
+A pair of exclusions is shared by two outer splits. With three folds, this requires
+six U-Net fits. Models are trained for 10 epochs by default and select the checkpoint
+using only validation patients from the permitted folds. The pipeline records those
+patient lists and checks them before using a checkpoint.
+
+The grade notebook compares three mask combinations for LASSO logistic regression.
+For Cox survival it compares age and resection alone with models using volume or shape
+features. Model fitting and feature preprocessing happen inside each outer split.
+New grade and survival results go to `runs/nested/evaluation/` by default.
+
+The segmentation notebook and [per-patient Dice table](results/dice_per_patient.csv)
+describe the automatic masks used for each outer test fold. The grade and survival
+tables above come from the nested evaluation, which also generates separate masks
+for downstream training.
+
+BraTS 2020 grade is associated with data source, and survival is available for only a
+subset of HGG patients. The same BraTS cohort was previously used for exploratory
+feature selection, so performance on independent cohorts still requires validation.
+
+## Run the nested evaluation
+
+From the repository root:
 
 ```bash
 python3.11 -m venv .venv
 .venv/bin/pip install "numpy<2" setuptools wheel versioneer
 .venv/bin/pip install --no-build-isolation pyradiomics==3.0.1
 .venv/bin/pip install -r requirements.txt
-
-# BraTS 2020 as prepared by the radiomics project (../Glioma_Grade_Radiomics/data/brats2020)
-.venv/bin/python src/prepare_slices.py                 # folds + 2D slices (~4 GB)
-for k in 0 1 2; do .venv/bin/python src/train.py --fold $k; done
-.venv/bin/python src/predict.py                        # 3D masks for all patients
-.venv/bin/python src/extract_features.py --masks data/auto_masks --out data/features_auto.csv
-# expert-mask features: ../Glioma_Grade_Radiomics/data/features.csv
-
-# then run notebooks/01_segmentation.ipynb and notebooks/02_grade_and_survival.ipynb
 ```
 
-Data, trained models and feature tables are not included in the repository.
+Prepare the raw BraTS 2020 data using the sibling radiomics project's instructions.
+The prepared directory must contain `name_mapping.csv`, `survival_info.csv` and one
+directory per patient with the four MRI modalities and expert segmentation. The
+notebook also needs the expert-mask feature table from that project.
 
-## Structure
+```bash
+BRATS_DIR=../Glioma_Grade_Radiomics/data/brats2020
+.venv/bin/python src/prepare_slices.py --brats-dir "$BRATS_DIR" --out-dir data/nested/slices
+.venv/bin/python src/run_nested.py --brats-dir "$BRATS_DIR"
+.venv/bin/jupyter notebook notebooks/02_grade_and_survival.ipynb
+```
 
-```text
-src/prepare_slices.py     3 folds + 2D training slices (labels renumbered for the U-Net)
-src/dataset.py            PyTorch dataset of slices
-src/train.py              U-Net training for one fold
-src/predict.py            3D mask prediction with the held-out fold model
-src/extract_features.py   PyRadiomics features from any mask folder
-src/modeling.py           feature groups and models (from the radiomics project)
-notebooks/01_segmentation.ipynb         quality of the U-Net masks
-notebooks/02_grade_and_survival.ipynb   expert vs U-Net masks for grade and survival
-results/                  tables and figures
+Use the same arguments to resume a run. Completed checkpoints, masks and feature tables
+are reused within that run. Use a new `--run-dir` when changing the dataset or training
+configuration. Set `GLIOMA_RUN_DIR` and `GLIOMA_EXPERT_FEATURES` to absolute paths if
+using a custom run directory or expert feature table. Raw data and run artifacts
+are local and excluded from Git.
+
+The standalone `01_segmentation.ipynb` reads the original one-mask-per-patient layout.
+Use the nested run artifacts for grading and survival.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
 ```

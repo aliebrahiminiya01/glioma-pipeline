@@ -14,7 +14,6 @@ Usage:
 """
 import argparse
 import json
-import random
 import time
 from pathlib import Path
 
@@ -24,6 +23,7 @@ from monai.networks.nets import UNet
 from torch.utils.data import DataLoader
 
 from dataset import BrainSliceDataset
+from nested_folds import segmentation_split
 
 
 def make_model():
@@ -50,38 +50,26 @@ def evaluate(model, loader, device):
             "ET": dice_score(preds, targets, 3)}
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--fold", type=int, required=True)
-    p.add_argument("--epochs", type=int, default=10)
-    p.add_argument("--slices-dir", default="data/slices")
-    p.add_argument("--seed", type=int, default=42)
-    args = p.parse_args()
-
+def train_segmentation(folds, excluded, slices_dir, out_dir, epochs, seed):
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-    torch.manual_seed(args.seed)
+    torch.manual_seed(seed)
+    split = segmentation_split(folds, excluded, seed)
+    train_cases, val_cases = split["train"], split["val"]
 
-    folds = json.loads(Path("data/folds.json").read_text())
-    rest = sorted(c for c, k in folds.items() if k != args.fold)
-    random.Random(args.seed).shuffle(rest)
-    n_val = len(rest) // 10
-    val_cases, train_cases = sorted(rest[:n_val]), sorted(rest[n_val:])
-
-    train_dl = DataLoader(BrainSliceDataset(args.slices_dir, train_cases, augment=True), batch_size=16, shuffle=True)
-    val_dl = DataLoader(BrainSliceDataset(args.slices_dir, val_cases), batch_size=16)
-    print(f"fold {args.fold}: {len(train_cases)} train / {len(val_cases)} val patients, "
+    train_dl = DataLoader(BrainSliceDataset(slices_dir, train_cases, augment=True), batch_size=16, shuffle=True)
+    val_dl = DataLoader(BrainSliceDataset(slices_dir, val_cases), batch_size=16)
+    print(f"excluded folds {excluded}: {len(train_cases)} train / {len(val_cases)} val patients, "
           f"{len(train_dl.dataset)} training slices | device {device}")
 
     model = make_model().to(device)
     loss_fn = DiceCELoss(to_onehot_y=True, softmax=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-    out_dir = Path(f"runs/fold{args.fold}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    history, best = [], 0
+    history, best = [], float("-inf")
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(1, epochs + 1):
         t0 = time.time()
         model.train()
         total_loss = 0
@@ -107,8 +95,21 @@ def main():
               f"ET {dice['ET']:.3f} | mean {mean:.3f} | {time.time() - t0:.0f}s{saved}", flush=True)
 
     (out_dir / "history.json").write_text(json.dumps(history, indent=1))
-    (out_dir / "split.json").write_text(json.dumps({"train": train_cases, "val": val_cases}, indent=1))
+    (out_dir / "split.json").write_text(json.dumps(split, indent=1))
     print(f"best mean val Dice: {best:.3f}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fold", type=int, required=True)
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--slices-dir", type=Path, default=Path("data/slices"))
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    folds = json.loads((args.slices_dir.parent / "folds.json").read_text())
+    if args.fold not in folds.values() or args.epochs < 1:
+        parser.error("--fold must exist and --epochs must be positive")
+    train_segmentation(folds, (args.fold,), args.slices_dir, Path(f"runs/fold{args.fold}"), args.epochs, args.seed)
 
 
 if __name__ == "__main__":

@@ -31,14 +31,15 @@ def load_features(path) -> pd.DataFrame:
     data[et_shape] = data[et_shape].fillna(0.0)
 
     wt, tc, et = data["WT_voxels"], data["TC_voxels"], data["ET_voxels"]
+    valid_wt, valid_tc = wt.where(wt > 0), tc.where(tc > 0)
     extra = pd.DataFrame({
         "y": (data["grade"] == "LGG").astype(int),  # positive class: low grade (the minority)
         "ET_present": (et >= 30).astype(int),
-        "vol_ET_fraction_of_TC": et / tc,
-        "vol_ET_fraction_of_WT": et / wt,
-        "vol_TC_fraction_of_WT": tc / wt,
-        "vol_necrosis_fraction_of_TC": (tc - et) / tc,
-        "vol_log_WT": np.log10(wt),
+        "vol_ET_fraction_of_TC": et / valid_tc,
+        "vol_ET_fraction_of_WT": et / valid_wt,
+        "vol_TC_fraction_of_WT": tc / valid_wt,
+        "vol_necrosis_fraction_of_TC": (tc - et) / valid_tc,
+        "vol_log_WT": np.log10(valid_wt),
     })
     return pd.concat([data, extra], axis=1).copy()  # copy: one contiguous block, no fragmentation warnings
 

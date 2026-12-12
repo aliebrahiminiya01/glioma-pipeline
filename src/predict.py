@@ -12,6 +12,7 @@ Usage:
 import argparse
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import nibabel as nib
 import numpy as np
@@ -20,7 +21,7 @@ import torch.nn.functional as F
 from scipy.ndimage import zoom
 from tqdm import tqdm
 
-from prepare_slices import load_case
+from prepare_slices import load_image
 from train import make_model
 
 UNET_TO_BRATS = np.array([0, 2, 1, 4], dtype=np.uint8)  # index = U-Net class
@@ -47,30 +48,37 @@ def predict_volume(model, image, device, crop=192, size=128, batch=32):
     return mask
 
 
+def predict_cases(brats_dir, cases, weights, out_dir, crop=192, size=128):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pending = [case for case in cases if not (out_dir / f"{case}_seg.nii.gz").is_file()]
+    if not pending:
+        return
+
+    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    model = make_model().to(device)
+    model.load_state_dict(torch.load(weights, map_location=device))
+    model.eval()
+    with TemporaryDirectory(dir=out_dir) as work:
+        for case in tqdm(pending, desc=out_dir.name):
+            image, reference = load_image(brats_dir / case)
+            mask = UNET_TO_BRATS[predict_volume(model, image, device, crop=crop, size=size)]
+            header = reference.header.copy()
+            header.set_data_dtype(np.uint8)
+            temporary = Path(work) / f"{case}_seg.nii.gz"
+            nib.save(nib.Nifti1Image(mask, reference.affine, header), str(temporary))
+            temporary.replace(out_dir / temporary.name)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--brats-dir", default="../Glioma_Grade_Radiomics/data/brats2020")
-    p.add_argument("--out-dir", default="data/auto_masks")
+    p.add_argument("--brats-dir", type=Path, default=Path("../Glioma_Grade_Radiomics/data/brats2020"))
+    p.add_argument("--out-dir", type=Path, default=Path("data/auto_masks"))
     args = p.parse_args()
-
-    brats_dir, out_dir = Path(args.brats_dir).expanduser(), Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     folds = json.loads(Path("data/folds.json").read_text())
 
     for k in sorted(set(folds.values())):
-        model = make_model().to(device)
-        model.load_state_dict(torch.load(f"runs/fold{k}/best_model.pt", map_location=device))
-        model.eval()
-        cases = [c for c, f in folds.items() if f == k]
-        for case in tqdm(cases, desc=f"fold {k}"):
-            target = out_dir / f"{case}_seg.nii.gz"
-            if target.exists():
-                continue
-            image, _ = load_case(brats_dir / case)
-            mask = UNET_TO_BRATS[predict_volume(model, image, device)]
-            reference = nib.load(str(brats_dir / case / f"{case}_seg.nii.gz"))  # same grid and header
-            nib.save(nib.Nifti1Image(mask, reference.affine, reference.header), str(target))
+        cases = [case for case, fold in folds.items() if fold == k]
+        predict_cases(args.brats_dir.expanduser(), cases, Path(f"runs/fold{k}/best_model.pt"), args.out_dir)
 
 
 if __name__ == "__main__":
